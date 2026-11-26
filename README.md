@@ -65,7 +65,10 @@ credentials to deliver verification and password-reset emails. Run
 `npm run db:migrate` against the production database before serving traffic.
 Player profile avatars are stored in Cloudinary. Configure `CLOUDINARY_CLOUD_NAME`,
 `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in the hosting environment;
-other uploaded files still use `UPLOAD_DIR`.
+other uploaded files still use `UPLOAD_DIR`. If the Cloudinary API key is
+restricted from signed uploads, an unsigned avatar-only preset can be used by
+setting `CLOUDINARY_UPLOAD_PRESET`; restrict it to JPG, PNG, and WebP uploads in
+the `gametime/avatars` folder.
 Configure automated database and persistent-volume backups in the hosting
 provider; the application does not create offsite backups itself. Keep `.env`
 and user-uploaded files out of source control.
