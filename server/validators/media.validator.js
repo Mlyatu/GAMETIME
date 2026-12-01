@@ -1,4 +1,5 @@
-const { body } = require('express-validator');
+const { body, query } = require('express-validator');
+const { paginationValidators } = require('./common.validator');
 
 const VALID_TYPES = ['poster', 'video', 'banner', 'background', 'logo', 'gallery'];
 
@@ -8,4 +9,10 @@ const uploadMediaValidator = [
   body('caption').optional().trim().isLength({ max: 255 }),
 ];
 
-module.exports = { uploadMediaValidator };
+const listMediaValidators = [
+  ...paginationValidators,
+  query('type').optional().isIn(VALID_TYPES).withMessage(`type must be one of: ${VALID_TYPES.join(', ')}`),
+  query('tournamentUuid').optional().isUUID().withMessage('tournamentUuid must be a valid UUID'),
+];
+
+module.exports = { uploadMediaValidator, listMediaValidators };

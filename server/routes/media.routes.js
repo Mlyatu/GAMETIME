@@ -8,11 +8,11 @@ const router = express.Router();
 const mediaController = require('../controllers/media.controller');
 const requireAuth = require('../middleware/auth');
 const requireRole = require('../middleware/roleCheck');
-const { mediaUpload } = require('../middleware/upload');
+const { mediaUpload, verifyUploadSignatures } = require('../middleware/upload');
 const { handleValidationErrors } = require('../validators/auth.validator');
-const { uploadMediaValidator } = require('../validators/media.validator');
+const { uploadMediaValidator, listMediaValidators } = require('../validators/media.validator');
 
-router.get('/', mediaController.listMedia);
+router.get('/', listMediaValidators, handleValidationErrors, mediaController.listMedia);
 router.get('/:uuid', mediaController.getMedia);
 
 router.post(
@@ -20,6 +20,7 @@ router.post(
   requireAuth,
   requireRole('admin', 'moderator'),
   mediaUpload.single('file'),
+  verifyUploadSignatures,
   uploadMediaValidator,
   handleValidationErrors,
   mediaController.uploadMedia

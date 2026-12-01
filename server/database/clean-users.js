@@ -25,7 +25,7 @@ const client = new Client({
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
-  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+  ssl: require('../config/dbSsl').getDatabaseSslConfig(),
 });
 
 async function main() {

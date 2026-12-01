@@ -2,7 +2,7 @@
 // TOURNAMENT MODEL
 // =====================================================================
 
-const { query, getClient } = require('../config/database');
+const { query, getClient, getQueryRunner } = require('../config/database');
 
 async function createTournament({
   uuid, name, description, bannerUrl, format, maxParticipants,
@@ -38,8 +38,8 @@ async function findByUuid(uuid) {
 }
 
 /** Internal numeric id + status — used by controllers needing the id for joins/updates. */
-async function getInternalId(uuid) {
-  const result = await query('SELECT id, status, max_participants, registration_deadline, entry_fee FROM tournaments WHERE uuid = $1', [uuid]);
+async function getInternalId(uuid, client = null) {
+  const result = await getQueryRunner(client).query('SELECT id, status, max_participants, registration_deadline, entry_fee FROM tournaments WHERE uuid = $1', [uuid]);
   return result.rows[0] || null;
 }
 
@@ -172,7 +172,7 @@ async function createRegistration(tournamentId, { userId = null, teamId = null, 
   }
 }
 
-async function listParticipants(tournamentId, { status = null } = {}) {
+async function listParticipants(tournamentId, { status = null, client = null } = {}) {
   const params = [tournamentId];
   let where = 'WHERE tp.tournament_id = $1';
   if (status) {
@@ -180,7 +180,7 @@ async function listParticipants(tournamentId, { status = null } = {}) {
     where += ` AND tp.status = $${params.length}`;
   }
 
-  const result = await query(
+  const result = await getQueryRunner(client).query(
     `SELECT tp.uuid, tp.status, tp.seed, tp.group_label, tp.joined_at,
             u.uuid AS user_uuid, u.username AS user_username,
             tm.uuid AS team_uuid, tm.name AS team_name,
@@ -207,8 +207,8 @@ async function getParticipantByUuid(participantUuid) {
 }
 
 /** Internal lookup by internal id — used where a caller already has the numeric FK (e.g. matches.home_participant_id). */
-async function getParticipantByInternalId(participantId) {
-  const result = await query(
+async function getParticipantByInternalId(participantId, client = null) {
+  const result = await getQueryRunner(client).query(
     'SELECT id, uuid, tournament_id, user_id, team_id, status FROM tournament_participants WHERE id = $1',
     [participantId]
   );
@@ -225,8 +225,8 @@ async function updateParticipantStatusByUuid(participantUuid, status) {
 }
 
 /** Internal-id-addressed status transition — used by call sites that already hold a row from findParticipant() (e.g. self-withdrawal). */
-async function updateParticipantStatusById(participantId, status) {
-  const result = await query(
+async function updateParticipantStatusById(participantId, status, client = null) {
+  const result = await getQueryRunner(client).query(
     `UPDATE tournament_participants SET status = $2 WHERE id = $1 RETURNING uuid, status`,
     [participantId, status]
   );

@@ -3,36 +3,26 @@
 // =====================================================================
 // Use after requireAuth (which sets req.user). requireRole('admin')
 // restricts a route to admins only; requireRole('admin', 'moderator')
-// allows either. Keeping this separate from requireAuth lets routes
-// mix and match: some need only login, others need a specific role.
+// allows either. requireAuth already reloads the account (role and
+// status) from the database on every request, so the role here is never
+// stale — a demoted admin loses access immediately.
 // =====================================================================
 
-const userModel = require('../models/user.model');
-
 function requireRole(...allowedRoles) {
-  return async (req, res, next) => {
+  return (req, res, next) => {
     if (!req.user) {
       // Should never happen if requireAuth ran first, but fail safe.
       return res.status(401).json({ success: false, message: 'Authentication required' });
     }
 
-    try {
-      const currentUser = await userModel.findByUuidWithRole(req.user.uuid);
-      if (!currentUser) {
-        return res.status(401).json({ success: false, message: 'Account no longer exists' });
-      }
-
-      req.user.role = currentUser.role;
-      if (!allowedRoles.includes(currentUser.role)) {
-        return res.status(403).json({
-          success: false,
-          message: 'You do not have permission to perform this action',
-        });
-      }
-      return next();
-    } catch (err) {
-      return next(err);
+    if (!allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to perform this action',
+      });
     }
+
+    return next();
   };
 }
 

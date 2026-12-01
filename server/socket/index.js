@@ -72,17 +72,30 @@ function initSocket(httpServer) {
   // access token (same JWT used for REST requests), passed as
   // `socket.handshake.auth.token` from the client.
   // ---------------------------------------------------------------
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const { token } = socket.handshake.auth || {};
     if (!token) {
       return next(new Error('Authentication required'));
     }
+
+    let decoded;
     try {
-      const decoded = verifyAccessToken(token);
-      socket.user = { uuid: decoded.sub, role: decoded.role, username: decoded.username };
-      return next();
+      decoded = verifyAccessToken(token);
     } catch (err) {
       return next(new Error('Invalid or expired token'));
+    }
+
+    try {
+      // A JWT only says who signed in. Reload role/status from the DB so
+      // a suspended or demoted account cannot keep an open socket alive.
+      const user = await userModel.findAuthContext(decoded.sub);
+      if (!user) return next(new Error('Account no longer exists'));
+      if (user.status !== 'active') return next(new Error('Account is not active'));
+
+      socket.user = { uuid: user.uuid, role: user.role, username: user.username };
+      return next();
+    } catch (err) {
+      return next(new Error('Authentication failed'));
     }
   });
 

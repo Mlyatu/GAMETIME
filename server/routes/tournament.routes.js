@@ -16,12 +16,13 @@ const {
   joinTournamentValidator,
   listTournamentsValidator,
 } = require('../validators/tournament.validator');
+const { listFixturesValidator } = require('../validators/match.validator');
 
 // Public browsing
 router.get('/', listTournamentsValidator, handleValidationErrors, tournamentController.listTournaments);
 router.get('/:uuid', tournamentController.getTournament);
 router.get('/:uuid/participants', tournamentController.listParticipants);
-router.get('/:uuid/fixtures', matchController.listFixtures);
+router.get('/:uuid/fixtures', listFixturesValidator, handleValidationErrors, matchController.listFixtures);
 router.get('/:uuid/standings', matchController.getStandings);
 
 // Fixture generation (admin/moderator only) — one-time per tournament,

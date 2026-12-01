@@ -75,10 +75,10 @@ function calculateStandings(participantIds, completedMatches) {
 }
 
 /** Recalculate and persist standings for a tournament from its completed matches. */
-async function recalculateStandings(tournamentId, participantIds) {
-  const completedMatches = await matchModel.listCompletedByTournament(tournamentId);
+async function recalculateStandings(tournamentId, participantIds, client = null) {
+  const completedMatches = await matchModel.listCompletedByTournament(tournamentId, client);
   const rows = calculateStandings(participantIds, completedMatches);
-  await standingsModel.replaceStandings(tournamentId, rows);
+  await standingsModel.replaceStandings(tournamentId, rows, client);
   return rows;
 }
 

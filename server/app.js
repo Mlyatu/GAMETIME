@@ -22,9 +22,26 @@ const errorHandler = require('./middleware/errorHandler');
 const { testConnection } = require('./config/database');
 const { getUploadDirectory } = require('./config/storage');
 const { isAllowedOrigin } = require('./config/cors');
+const { collectInlineScriptHashes } = require('./config/csp');
+const { uploadSecurityHeaders } = require('./middleware/upload');
 
 const app = express();
-app.set('trust proxy', 1);
+
+// Only trust X-Forwarded-For when the app really sits behind a known
+// number of proxies. Hard-coding `1` lets a direct client spoof its IP
+// (and therefore dodge per-IP rate limits) if no proxy is present.
+if (process.env.TRUST_PROXY !== undefined) {
+  const raw = String(process.env.TRUST_PROXY).trim();
+  if (/^\d+$/.test(raw)) app.set('trust proxy', Number(raw));
+  else if (raw === 'true') app.set('trust proxy', true);
+  else app.set('trust proxy', false);
+} else {
+  app.set('trust proxy', process.env.NODE_ENV === 'production' ? 1 : false);
+}
+
+// Inline <script> blocks are hashed at startup so `'unsafe-inline'` is
+// not needed (and XSS payloads injected into the page cannot execute).
+const inlineScriptHashes = collectInlineScriptHashes();
 
 // ---------------------------------------------------------------------
 // Security headers
@@ -39,11 +56,16 @@ app.use(
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'", 'https://cdnjs.cloudflare.com'],
+        // No 'unsafe-inline': only the exact inline blocks shipped with
+        // the site (hash-pinned above) plus same-origin/CDN scripts run.
+        scriptSrc: ["'self'", 'https://cdnjs.cloudflare.com', ...inlineScriptHashes],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://cdnjs.cloudflare.com', 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://cdnjs.cloudflare.com', 'data:'],
         imgSrc: ["'self'", 'data:', 'blob:', 'https://res.cloudinary.com'],
         connectSrc: ["'self'", 'https://cdnjs.cloudflare.com', 'https://fonts.googleapis.com', 'https://fonts.gstatic.com'],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: ["'self'"],
       },
     },
   })
@@ -91,9 +113,25 @@ app.use(express.urlencoded({ extended: true }));       // parses form submission
 app.use(compression());                                // gzip responses
 
 // ---------------------------------------------------------------------
-// Static file serving (uploaded avatars, screenshots, media)
+// Static file serving (uploads)
 // ---------------------------------------------------------------------
-app.use('/uploads', express.static(getUploadDirectory()));
+// Only public media is served straight from disk. Payment proofs,
+// match screenshots, and avatars are private: they are streamed by
+// authenticated, ownership-checked API routes instead.
+const PRIVATE_UPLOAD_FOLDERS = new Set(['payments', 'results', 'avatars']);
+
+app.use(
+  '/uploads',
+  (req, res, next) => {
+    const folder = req.path.split('/').filter(Boolean)[0];
+    if (PRIVATE_UPLOAD_FOLDERS.has(folder)) {
+      return res.status(404).json({ success: false, message: 'Not found' });
+    }
+    return next();
+  },
+  uploadSecurityHeaders,
+  express.static(getUploadDirectory(), { index: false, dotfiles: 'deny' })
+);
 
 // ---------------------------------------------------------------------
 // Rate limiting (applied globally; stricter limiter is added per-route
@@ -130,6 +168,7 @@ app.use('/api/notification', require('./routes/notification.routes'));
 app.use('/api/result', require('./routes/result.routes'));
 app.use('/api/media', require('./routes/media.routes'));
 app.use('/api/report', require('./routes/report.routes'));
+app.use('/api/upload', require('./routes/upload.routes'));
 
 // Route modules below are mounted here as they're built in later steps:
 //   app.use('/api/admin', require('./routes/admin.routes'));

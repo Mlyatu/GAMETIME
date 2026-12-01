@@ -17,10 +17,14 @@ const { hashPassword, comparePassword } = require('../utils/password');
 const { generateRawToken, hashToken } = require('../utils/token');
 const { signAccessToken, signRefreshToken, verifyRefreshToken } = require('../utils/jwt');
 const { sendVerificationEmail, sendPasswordResetEmail, emailEnabled } = require('../services/email.service');
+const {
+  setOAuthStateCookie,
+  clearOAuthStateCookie,
+  isValidOAuthState,
+} = require('../utils/oauthState');
 
 const EMAIL_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;      // 1 hour
-const googleStates = new Map();
 const isDev = (process.env.NODE_ENV || 'development') !== 'production';
 
 /** Shape returned to the client for a logged-in/registered user — never includes password_hash. */
@@ -52,13 +56,27 @@ function createGoogleUsername(email) {
   return email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 44) || 'player';
 }
 
+/** Create an access/refresh pair and persist the refresh token hash. */
+async function issueSessionTokens(user) {
+  const accessToken = signAccessToken(user);
+  const refreshToken = signRefreshToken(user);
+  const decodedRefresh = jwt.decode(refreshToken);
+  await authTokenModel.createToken(
+    user.id,
+    hashToken(refreshToken),
+    'refresh',
+    new Date(decodedRefresh.exp * 1000)
+  );
+  return { accessToken, refreshToken };
+}
+
 async function startGoogleAuth(req, res) {
   if (!googleConfigured()) {
     return res.redirect('/pages/login.html?oauth=not-configured');
   }
 
   const state = crypto.randomBytes(24).toString('hex');
-  googleStates.set(state, Date.now() + 10 * 60 * 1000);
+  setOAuthStateCookie(res, state);
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID,
     redirect_uri: googleRedirectUri(),
@@ -73,12 +91,12 @@ async function startGoogleAuth(req, res) {
 
 async function googleCallback(req, res, next) {
   try {
-    const { code, state, error } = req.query;
-    if (error || !code || !state || !googleStates.has(state) || googleStates.get(state) < Date.now()) {
-      googleStates.delete(state);
+    const { code, error } = req.query;
+    if (error || !code || !isValidOAuthState(req)) {
+      clearOAuthStateCookie(res);
       return res.redirect('/pages/login.html?oauth=failed');
     }
-    googleStates.delete(state);
+    clearOAuthStateCookie(res);
 
     const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
@@ -124,15 +142,7 @@ async function googleCallback(req, res, next) {
     }
 
     if (user.status !== 'active') throw new Error(`Account is ${user.status}`);
-    const accessToken = signAccessToken(user);
-    const refreshToken = signRefreshToken(user);
-    const decodedRefresh = jwt.decode(refreshToken);
-    await authTokenModel.createToken(
-      user.id,
-      hashToken(refreshToken),
-      'refresh',
-      new Date(decodedRefresh.exp * 1000)
-    );
+    const { accessToken, refreshToken } = await issueSessionTokens(user);
     await userModel.recordLogin(user.id);
     const next = encodeURIComponent('/pages/dashboard.html');
     return res.redirect(`${getAppUrl()}/pages/login.html#google_access_token=${encodeURIComponent(accessToken)}&google_refresh_token=${encodeURIComponent(refreshToken)}&google_next=${next}`);
@@ -143,6 +153,7 @@ async function googleCallback(req, res, next) {
     // with a friendly status the UI already knows how to render.
     // eslint-disable-next-line no-console
     console.error('Google OAuth callback failed:', err.message);
+    clearOAuthStateCookie(res);
     return res.redirect('/pages/login.html?oauth=failed');
   }
 }
@@ -325,16 +336,7 @@ async function login(req, res, next) {
       });
     }
 
-    const accessToken = signAccessToken(user);
-    const refreshToken = signRefreshToken(user);
-
-    const decodedRefresh = jwt.decode(refreshToken);
-    await authTokenModel.createToken(
-      user.id,
-      hashToken(refreshToken),
-      'refresh',
-      new Date(decodedRefresh.exp * 1000)
-    );
+    const { accessToken, refreshToken } = await issueSessionTokens(user);
     await userModel.recordLogin(user.id);
 
     return res.status(200).json({
@@ -354,11 +356,6 @@ async function refreshToken(req, res, next) {
   try {
     const { refreshToken: incomingToken } = req.body;
 
-    const tokenRecord = await authTokenModel.findValidToken(hashToken(incomingToken), 'refresh');
-    if (!tokenRecord) {
-      return res.status(401).json({ success: false, code: 'INVALID_REFRESH_TOKEN', message: 'Invalid or expired refresh token' });
-    }
-
     let decoded;
     try {
       decoded = verifyRefreshToken(incomingToken);
@@ -371,17 +368,14 @@ async function refreshToken(req, res, next) {
       return res.status(401).json({ success: false, code: 'ACCOUNT_INACTIVE', message: 'Account no longer available' });
     }
 
-    await authTokenModel.markTokenUsed(tokenRecord.id);
+    // Consume before issuing the replacement: two concurrent refreshes
+    // with the same token cannot both succeed.
+    const consumed = await authTokenModel.consumeRefreshToken(hashToken(incomingToken));
+    if (!consumed) {
+      return res.status(401).json({ success: false, code: 'INVALID_REFRESH_TOKEN', message: 'Invalid or expired refresh token' });
+    }
 
-    const newAccessToken = signAccessToken(user);
-    const newRefreshToken = signRefreshToken(user);
-    const decodedRefresh = jwt.decode(newRefreshToken);
-    await authTokenModel.createToken(
-      user.id,
-      hashToken(newRefreshToken),
-      'refresh',
-      new Date(decodedRefresh.exp * 1000)
-    );
+    const { accessToken: newAccessToken, refreshToken: newRefreshToken } = await issueSessionTokens(user);
 
     return res.status(200).json({ success: true, data: { accessToken: newAccessToken, refreshToken: newRefreshToken } });
   } catch (err) {
@@ -446,8 +440,9 @@ async function resetPassword(req, res, next) {
     }
 
     const passwordHash = await hashPassword(newPassword);
-    await userModel.updatePassword(tokenRecord.user_id, passwordHash);
-    await authTokenModel.markTokenUsed(tokenRecord.id);
+    // One transaction: new password + reset token consumed + all
+    // existing refresh tokens revoked.
+    await userModel.resetPasswordWithTokenRevocation(tokenRecord.user_id, passwordHash, tokenRecord.id);
 
     return res.status(200).json({ success: true, message: 'Password reset successfully. You can now log in.' });
   } catch (err) {

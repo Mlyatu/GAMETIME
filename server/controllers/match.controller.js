@@ -8,7 +8,7 @@ const tournamentModel = require('../models/tournament.model');
 const fixtureService = require('../services/fixture.service');
 const standingsService = require('../services/standings.service');
 const standingsModel = require('../models/standings.model');
-const { query } = require('../config/database');
+const { query, withTransaction } = require('../config/database');
 const { notifyUser } = require('../services/notification.service');
 const auditLogModel = require('../models/auditLog.model');
 const userModel = require('../models/user.model');
@@ -80,51 +80,64 @@ const submitScore = asyncHandler(async (req, res) => {
   }
 
   const { homeScore, awayScore } = req.body;
-  await matchModel.setResult(match.id, { homeScore, awayScore });
 
-  // Notify both sides of the completed match — solo participants only
-  // (team notifications would need fanning out to every member, a
-  // reasonable future enhancement rather than core to this flow).
-  const [homeParticipant, awayParticipant] = await Promise.all([
-    tournamentModel.getParticipantByInternalId(match.home_participant_id),
-    tournamentModel.getParticipantByInternalId(match.away_participant_id),
-  ]);
+  // Score + standings + audit entry commit together. A failure can no
+  // longer leave a match marked completed with a stale league table.
+  const result = await withTransaction(async (client) => {
+    const outcome = await matchModel.setResult(match.id, { homeScore, awayScore }, client);
+    if (!outcome) {
+      const err = new Error('This match already has a confirmed result');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    // Notify both sides of the completed match — solo participants only
+    // (team notifications would need fanning out to every member, a
+    // reasonable future enhancement rather than core to this flow).
+    const homeParticipant = await tournamentModel.getParticipantByInternalId(match.home_participant_id, client);
+    const awayParticipant = await tournamentModel.getParticipantByInternalId(match.away_participant_id, client);
+
+    // Recalculate against every participant still active in the
+    // tournament (approved, not withdrawn) so a withdrawn player's old
+    // results don't linger in the table.
+    const approved = await tournamentModel.listParticipants(match.tournament_id, { status: 'approved', client });
+    const idsResult = await client.query(
+      'SELECT id FROM tournament_participants WHERE tournament_id = $1 AND status = $2',
+      [match.tournament_id, 'approved']
+    );
+    const participantIds = idsResult.rows.map((r) => r.id);
+
+    const standings = await standingsService.recalculateStandings(match.tournament_id, participantIds, client);
+    const actor = await userModel.findByUuid(req.user.uuid);
+    await auditLogModel.record({
+      userId: actor.id,
+      action: 'match.result_recorded',
+      entityType: 'match',
+      entityId: match.id,
+      metadata: { homeScore, awayScore },
+      ipAddress: req.ip,
+      client,
+    });
+
+    return { homeParticipant, awayParticipant, approved, standings };
+  });
+
   const scoreline = `${homeScore} - ${awayScore}`;
-  if (homeParticipant?.user_id) {
-    notifyUser(homeParticipant.user_id, {
-      type: 'match_completed',
-      title: 'Match result recorded',
-      body: `Final score: ${scoreline}`,
-      linkUrl: `/matches/${req.params.uuid}`,
-    }).catch(() => {});
-  }
-  if (awayParticipant?.user_id) {
-    notifyUser(awayParticipant.user_id, {
-      type: 'match_completed',
-      title: 'Match result recorded',
-      body: `Final score: ${scoreline}`,
-      linkUrl: `/matches/${req.params.uuid}`,
-    }).catch(() => {});
-  }
-
-  // Recalculate against every participant still active in the
-  // tournament (approved, not withdrawn) so a withdrawn player's old
-  // results don't linger in the table.
-  const approved = await tournamentModel.listParticipants(match.tournament_id, { status: 'approved' });
-  const idsResult = await query(
-    'SELECT id FROM tournament_participants WHERE tournament_id = $1 AND status = $2',
-    [match.tournament_id, 'approved']
-  );
-  const participantIds = idsResult.rows.map((r) => r.id);
-
-  const standings = await standingsService.recalculateStandings(match.tournament_id, participantIds);
-  const actor = await userModel.findByUuid(req.user.uuid);
-  await auditLogModel.record({ userId: actor.id, action: 'match.result_recorded', entityType: 'match', entityId: match.id, metadata: { homeScore, awayScore }, ipAddress: req.ip });
+  [result.homeParticipant, result.awayParticipant].forEach((participant) => {
+    if (participant?.user_id) {
+      notifyUser(participant.user_id, {
+        type: 'match_completed',
+        title: 'Match result recorded',
+        body: `Final score: ${scoreline}`,
+        linkUrl: `/matches/${req.params.uuid}`,
+      }).catch(() => {});
+    }
+  });
 
   res.status(200).json({
     success: true,
     message: 'Score recorded and standings updated',
-    data: { standingsPreview: standings.slice(0, 5), totalParticipants: approved.length },
+    data: { standingsPreview: result.standings.slice(0, 5), totalParticipants: result.approved.length },
   });
 });
 

@@ -87,6 +87,20 @@
     .admin-queue-copy strong,
     .admin-queue-copy span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .admin-queue-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .admin-phone-copy {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 100%;
+    }
+    .admin-phone-copy button {
+      width: 28px;
+      height: 28px;
+      flex-shrink: 0;
+      padding: 0;
+      display: grid;
+      place-items: center;
+    }
     .admin-section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .admin-count { color: var(--color-primary); font-weight: 800; }
     .admin-activity__icon {
@@ -366,6 +380,24 @@
       return new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     }
 
+    async function copyPhoneNumber(phoneNumber) {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(phoneNumber);
+        return;
+      }
+
+      const textArea = document.createElement('textarea');
+      textArea.value = phoneNumber;
+      textArea.style.position = 'fixed';
+      textArea.style.opacity = '0';
+      document.body.appendChild(textArea);
+      textArea.focus();
+      textArea.select();
+      const copied = document.execCommand('copy');
+      textArea.remove();
+      if (!copied) throw new Error('Could not copy phone number');
+    }
+
     function renderAdminOverview(overview) {
       document.getElementById('activeTournamentCount').textContent = Number(overview.active_tournaments || 0).toLocaleString();
       document.getElementById('matchesPlayedCount').textContent = Number(overview.matches_played || 0).toLocaleString();
@@ -401,7 +433,7 @@
       document.getElementById('userCount').textContent = `(${users.length} shown)`;
       queue.innerHTML = users.length ? users.map((user) => `
         <div class="admin-queue-row" data-user="${ui.escapeHtml(user.uuid)}" data-username="${ui.escapeHtml(user.username || '')}" data-role="${ui.escapeHtml(user.role || 'player')}">
-          <div class="admin-queue-copy"><strong>${ui.escapeHtml(user.full_name || user.username || 'Player')}</strong><span class="text-xs text-muted">@${ui.escapeHtml(user.username || 'unknown')} · ${ui.escapeHtml(user.role || 'player')}${user.is_email_verified === false ? ' · unverified' : ''}</span>${user.phone_number ? `<span class="text-xs text-muted"><i class="fa-solid fa-phone"></i> ${ui.escapeHtml(user.phone_number)}</span>` : ''}</div>
+          <div class="admin-queue-copy"><strong>${ui.escapeHtml(user.full_name || user.username || 'Player')}</strong><span class="text-xs text-muted">@${ui.escapeHtml(user.username || 'unknown')} · ${ui.escapeHtml(user.role || 'player')}${user.is_email_verified === false ? ' · unverified' : ''}</span>${user.phone_number ? `<span class="text-xs text-muted admin-phone-copy"><i class="fa-solid fa-phone"></i> ${ui.escapeHtml(user.phone_number)} <button type="button" class="btn-arena btn-arena--ghost btn-arena--sm" data-action="copy-phone" data-phone="${ui.escapeHtml(user.phone_number)}" aria-label="Copy phone number" title="Copy phone number"><i class="fa-solid fa-copy"></i></button></span>` : ''}</div>
           <div class="admin-queue-actions">
             <a class="btn-arena btn-arena--ghost btn-arena--sm" href="/pages/profile.html?username=${encodeURIComponent(user.username || '')}" aria-label="View profile"><i class="fa-solid fa-eye"></i></a>
             <select class="form-control-arena" data-role-select aria-label="Role for ${ui.escapeHtml(user.username || 'user')}" style="width:auto; min-width:105px; padding:6px 28px 6px 10px;" ${user.uuid === currentAdminUuid ? 'disabled' : ''}>
@@ -627,10 +659,28 @@
       const button = event.target.closest('[data-action]');
       if (!button) return;
 
+      if (button.dataset.action === 'copy-phone') {
+        try {
+          await copyPhoneNumber(button.dataset.phone || '');
+          ui.showToast('Phone number copied', 'success');
+        } catch (error) {
+          ui.showToast(error.message || 'Could not copy phone number', 'error');
+        }
+        return;
+      }
+
       if (button.dataset.action === 'view-result-screenshot') {
         const preview = document.getElementById('resultScreenshotPreview');
-        preview.src = button.dataset.screenshot;
-        bootstrap.Modal.getOrCreateInstance(document.getElementById('resultScreenshotModal')).show();
+        try {
+          const blob = await api.getBlob(`/upload/result/${encodeURIComponent(button.dataset.id)}`);
+          if (preview.dataset.objectUrl) URL.revokeObjectURL(preview.dataset.objectUrl);
+          const objectUrl = URL.createObjectURL(blob);
+          preview.dataset.objectUrl = objectUrl;
+          preview.src = objectUrl;
+          bootstrap.Modal.getOrCreateInstance(document.getElementById('resultScreenshotModal')).show();
+        } catch (error) {
+          ui.showToast(error.message || 'Could not load the screenshot', 'error');
+        }
         return;
       }
 

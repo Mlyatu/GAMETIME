@@ -5,6 +5,7 @@
 const { v4: uuidv4 } = require('uuid');
 
 const asyncHandler = require('../utils/asyncHandler');
+const { withTransaction } = require('../config/database');
 const paymentModel = require('../models/payment.model');
 const userModel = require('../models/user.model');
 const tournamentModel = require('../models/tournament.model');
@@ -100,23 +101,39 @@ async function transitionPayment(req, res, targetStatus, allowedFromStatuses) {
   }
 
   const reviewer = await userModel.findByUuid(req.user.uuid);
-  const updated = await paymentModel.updateStatus(payment.id, targetStatus, reviewer.id);
 
-  await auditLogModel.record({
-    userId: reviewer.id,
-    action: `payment.${targetStatus}`,
-    entityType: 'payment',
-    entityId: payment.id,
-    ipAddress: req.ip,
-  });
-
-  // Auto-approve the pending tournament registration this payment was for.
-  if (targetStatus === 'approved' && payment.participant_id) {
-    const participant = await tournamentModel.getParticipantByInternalId(payment.participant_id);
-    if (participant && participant.tournament_id === payment.tournament_id && participant.status === 'pending') {
-      await tournamentModel.updateParticipantStatusById(participant.id, 'approved');
+  // Payment status and the linked registration must move together:
+  // otherwise a crash between the two writes leaves a paid player
+  // unapproved (or an approved player unpaid).
+  const updated = await withTransaction(async (client) => {
+    const locked = await paymentModel.getInternalId(req.params.uuid, client);
+    if (!locked || !allowedFromStatuses.includes(locked.status)) {
+      const err = new Error('This payment was updated by another reviewer. Refresh and try again.');
+      err.statusCode = 409;
+      throw err;
     }
-  }
+
+    const row = await paymentModel.updateStatus(locked.id, targetStatus, reviewer.id, client);
+
+    await auditLogModel.record({
+      userId: reviewer.id,
+      action: `payment.${targetStatus}`,
+      entityType: 'payment',
+      entityId: locked.id,
+      ipAddress: req.ip,
+      client,
+    });
+
+    // Auto-approve the pending tournament registration this payment was for.
+    if (targetStatus === 'approved' && locked.participant_id) {
+      const participant = await tournamentModel.getParticipantByInternalId(locked.participant_id, client);
+      if (participant && participant.tournament_id === locked.tournament_id && participant.status === 'pending') {
+        await tournamentModel.updateParticipantStatusById(participant.id, 'approved', client);
+      }
+    }
+
+    return row;
+  });
 
   const notificationCopy = {
     approved: { title: 'Payment approved', body: 'Your payment has been verified and approved.' },

@@ -2,8 +2,7 @@
 // JWT HELPERS
 // =====================================================================
 // Two separate secrets/tokens by design:
-//  - Access token: short-lived (default 7d here, but meant to be much
-//    shorter in production — see note below), sent on every request.
+//  - Access token: short-lived (default 15m), sent on every request.
 //  - Refresh token: longer-lived, used only to obtain a new access
 //    token, stored hashed in `auth_tokens` so it can be revoked.
 // Using two secrets means a leaked access-token secret alone can't be
@@ -13,7 +12,9 @@
 const jwt = require('jsonwebtoken');
 
 const ACCESS_SECRET = process.env.JWT_SECRET;
-const ACCESS_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
+// Access tokens are deliberately short-lived: the client silently
+// refreshes them, and a leaked token is useless after this window.
+const ACCESS_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '15m';
 const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET;
 const REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || '30d';
 

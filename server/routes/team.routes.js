@@ -8,9 +8,14 @@ const router = express.Router();
 const teamController = require('../controllers/team.controller');
 const requireAuth = require('../middleware/auth');
 const { handleValidationErrors } = require('../validators/auth.validator');
-const { createTeamValidator, updateTeamValidator, addMemberValidator } = require('../validators/team.validator');
+const {
+  createTeamValidator,
+  updateTeamValidator,
+  addMemberValidator,
+  listTeamsValidators,
+} = require('../validators/team.validator');
 
-router.get('/', teamController.listTeams);
+router.get('/', listTeamsValidators, handleValidationErrors, teamController.listTeams);
 router.post('/', requireAuth, createTeamValidator, handleValidationErrors, teamController.createTeam);
 
 router.get('/:uuid', teamController.getTeam);

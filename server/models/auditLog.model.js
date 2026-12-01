@@ -7,7 +7,7 @@
 // itself fails — losing an audit entry shouldn't fail the request.
 // =====================================================================
 
-const { query } = require('../config/database');
+const { query, getQueryRunner } = require('../config/database');
 
 /**
  * @param {object} params
@@ -17,15 +17,22 @@ const { query } = require('../config/database');
  * @param {number} [params.entityId] - the entity's internal id
  * @param {string} [params.ipAddress]
  * @param {object} [params.metadata] - arbitrary extra context, stored as JSONB
+ * @param {object} [params.client] - transaction client; when supplied a
+ *   failed audit insert rolls the whole action back instead of being
+ *   silently dropped.
  */
-async function record({ userId = null, action, entityType = null, entityId = null, ipAddress = null, metadata = null }) {
+async function record({
+  userId = null, action, entityType = null, entityId = null,
+  ipAddress = null, metadata = null, client = null,
+}) {
   try {
-    await query(
+    await getQueryRunner(client).query(
       `INSERT INTO audit_logs (user_id, action, entity_type, entity_id, ip_address, metadata)
        VALUES ($1, $2, $3, $4, $5, $6)`,
       [userId, action, entityType, entityId, ipAddress, metadata ? JSON.stringify(metadata) : null]
     );
   } catch (err) {
+    if (client) throw err;
     // eslint-disable-next-line no-console
     console.error('Failed to write audit log entry:', err.message);
   }

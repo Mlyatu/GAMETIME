@@ -9,6 +9,7 @@
 
 const { Pool } = require('pg');
 require('dotenv').config();
+const { getDatabaseSslConfig } = require('./dbSsl');
 
 const pool = new Pool({
   host: process.env.DB_HOST,
@@ -16,9 +17,9 @@ const pool = new Pool({
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
-  // Managed Postgres providers (Render, Railway, RDS, etc.) usually
-  // require SSL. Set DB_SSL=true in .env for those environments.
-  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+  // Managed Postgres providers (Render, Railway, RDS, etc.) require
+  // SSL. The certificate is verified against DB_CA / DB_CA_PATH.
+  ssl: getDatabaseSslConfig(),
   max: 20,                     // max simultaneous connections in the pool
   idleTimeoutMillis: 30000,    // close idle clients after 30s
   connectionTimeoutMillis: 5000, // fail fast if the DB is unreachable
@@ -65,10 +66,39 @@ async function getClient() {
   return pool.connect();
 }
 
+/**
+ * Run a callback inside a single BEGIN/COMMIT transaction, rolling back
+ * on any thrown error. Models that accept an optional `client` parameter
+ * can be composed inside one call so multi-step operations are atomic.
+ */
+async function withTransaction(callback) {
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const result = await callback(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Return `client` when called inside a transaction, otherwise a tiny
+ * adapter over the pool. Lets a model function work both standalone and
+ * as part of a caller-managed transaction without duplicating SQL.
+ */
+function getQueryRunner(client = null) {
+  return client || { query };
+}
+
 /** Quick health check used by the /health route and startup log. */
 async function testConnection() {
   const result = await pool.query('SELECT NOW()');
   return result.rows[0];
 }
 
-module.exports = { pool, query, getClient, testConnection };
+module.exports = { pool, query, getClient, withTransaction, getQueryRunner, testConnection };

@@ -9,35 +9,33 @@
 // than trying to increment/decrement rows correctly.
 // =====================================================================
 
-const { query, getClient } = require('../config/database');
+const { query, withTransaction } = require('../config/database');
 
-/** Replace all standings rows for a tournament in one transaction. */
-async function replaceStandings(tournamentId, rows) {
-  // rows: [{ participantId, played, won, drawn, lost, goalsFor, goalsAgainst, goalDifference, points, rank }]
-  const client = await getClient();
-  try {
-    await client.query('BEGIN');
-    await client.query('DELETE FROM standings WHERE tournament_id = $1', [tournamentId]);
+async function replaceRows(db, tournamentId, rows) {
+  await db.query('DELETE FROM standings WHERE tournament_id = $1', [tournamentId]);
 
-    for (const row of rows) {
-      await client.query(
-        `INSERT INTO standings
-           (tournament_id, participant_id, played, won, drawn, lost, goals_for, goals_against, goal_difference, points, rank)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [
-          tournamentId, row.participantId, row.played, row.won, row.drawn, row.lost,
-          row.goalsFor, row.goalsAgainst, row.goalDifference, row.points, row.rank,
-        ]
-      );
-    }
-
-    await client.query('COMMIT');
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
+  for (const row of rows) {
+    await db.query(
+      `INSERT INTO standings
+         (tournament_id, participant_id, played, won, drawn, lost, goals_for, goals_against, goal_difference, points, rank)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        tournamentId, row.participantId, row.played, row.won, row.drawn, row.lost,
+        row.goalsFor, row.goalsAgainst, row.goalDifference, row.points, row.rank,
+      ]
+    );
   }
+}
+
+/**
+ * Replace all standings rows for a tournament. Joins the caller's
+ * transaction when a client is supplied, so a score update and the
+ * resulting table refresh commit atomically.
+ */
+async function replaceStandings(tournamentId, rows, client = null) {
+  // rows: [{ participantId, played, won, drawn, lost, goalsFor, goalsAgainst, goalDifference, points, rank }]
+  if (client) return replaceRows(client, tournamentId, rows);
+  return withTransaction((tx) => replaceRows(tx, tournamentId, rows));
 }
 
 async function listByTournament(tournamentId) {

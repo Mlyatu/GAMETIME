@@ -28,6 +28,21 @@ async function findByUuid(uuid) {
 }
 
 /**
+ * Minimal, fresh account context for authentication middleware. Access
+ * tokens are short-lived, but role/status changes must apply immediately
+ * rather than when the token happens to expire.
+ */
+async function findAuthContext(uuid) {
+  const result = await query(
+    `SELECT id, uuid, username, role, status
+     FROM users
+     WHERE uuid = $1 AND deleted_at IS NULL`,
+    [uuid]
+  );
+  return result.rows[0] || null;
+}
+
+/**
  * Create a new player account plus its player_profiles row, in a single
  * transaction — if the profile insert fails, the user insert is rolled
  * back too, so we never end up with a "player" who has no profile.
@@ -65,9 +80,39 @@ async function markEmailVerified(userId) {
   await query('UPDATE users SET is_email_verified = TRUE WHERE id = $1', [userId]);
 }
 
-/** Update the password hash (used by reset-password flow). */
+/** Update the password hash (used by admin/profile flows). */
 async function updatePassword(userId, passwordHash) {
   await query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, userId]);
+}
+
+/**
+ * Complete a password reset atomically: set the new hash, consume the
+ * reset token, and revoke every outstanding refresh token for the user.
+ * The last step is what stops an attacker who already has a stolen
+ * refresh token from minting access tokens after the victim resets.
+ */
+async function resetPasswordWithTokenRevocation(userId, passwordHash, resetTokenId) {
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    await client.query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, userId]);
+    await client.query(
+      `UPDATE auth_tokens SET used_at = NOW()
+       WHERE user_id = $1 AND type = 'refresh' AND used_at IS NULL`,
+      [userId]
+    );
+    await client.query(
+      `UPDATE auth_tokens SET used_at = NOW()
+       WHERE id = $1 AND used_at IS NULL`,
+      [resetTokenId]
+    );
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 /**
@@ -255,6 +300,7 @@ module.exports = {
   findByEmail,
   findByUsername,
   findByUuid,
+  findAuthContext,
   createPlayer,
   createUserByAdmin,
   hardDeleteUser,
@@ -264,5 +310,6 @@ module.exports = {
   updateRoleByUuid,
   markEmailVerified,
   updatePassword,
+  resetPasswordWithTokenRevocation,
   recordLogin,
 };

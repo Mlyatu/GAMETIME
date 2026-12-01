@@ -28,12 +28,12 @@ function errorHandler(err, req, res, next) {
     statusCode = 400;
   }
 
-  // Never leak stack traces or raw DB error text to the client in
-  // production — that can reveal schema details to an attacker.
   const isProduction = process.env.NODE_ENV === 'production';
+  const isDuplicate = err.code === '23505';
+  const isServerError = statusCode >= 500;
 
   const code =
-    err.code ||
+    (isDuplicate ? 'DUPLICATE_RECORD' : null) ||
     (isCorsError ? 'CORS_REJECTED' : null) ||
     (isMulterError ? err.code : null) ||
     (statusCode === 422 ? 'VALIDATION_ERROR' : null) ||
@@ -42,27 +42,35 @@ function errorHandler(err, req, res, next) {
     (statusCode === 403 ? 'FORBIDDEN' : null) ||
     (statusCode === 409 ? 'CONFLICT' : null) ||
     (statusCode === 429 ? 'RATE_LIMIT' : null) ||
-    (statusCode >= 500 ? 'SERVER_ERROR' : `HTTP_${statusCode}`);
+    (isServerError ? 'SERVER_ERROR' : `HTTP_${statusCode}`);
+
+  let message = err.message || 'Internal server error';
+
+  if (isDuplicate) {
+    message = 'A record with these details already exists.';
+  } else if (isServerError && isProduction) {
+    // Never expose SQL errors, stack traces, upstream responses, or any
+    // other internal detail to clients in production. Operators get the
+    // full error in the server log below.
+    message = 'An unexpected error occurred. Please try again later.';
+  } else if (isCorsError) {
+    message = 'Request origin is not allowed.';
+  }
 
   const response = {
     success: false,
     code,
-    message: err.message || 'Internal server error',
+    message,
   };
 
-  if (err.errors) {
+  // Validation arrays are intentional client-facing detail, never attach
+  // them to a 5xx in production.
+  if (err.errors && !(isServerError && isProduction)) {
     response.errors = err.errors;
   }
 
   if (!isProduction && !isCorsError) {
     response.stack = err.stack;
-  }
-
-  // Postgres unique-violation code — surface a friendlier message
-  // than the raw constraint error.
-  if (err.code === '23505') {
-    response.code = 'DUPLICATE_RECORD';
-    response.message = 'A record with these details already exists.';
   }
 
   // eslint-disable-next-line no-console

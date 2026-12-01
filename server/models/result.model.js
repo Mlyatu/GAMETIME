@@ -8,7 +8,7 @@
 // separate from the single confirmed score matches ends up with.
 // =====================================================================
 
-const { query } = require('../config/database');
+const { query, getQueryRunner } = require('../config/database');
 
 async function createResult({
   matchId, submittedBy, claimedHomeScore, claimedAwayScore, screenshotUrl, ocrExtractedText, ocrConfidence,
@@ -41,13 +41,14 @@ async function findByUuid(uuid) {
 }
 
 /** Internal id + match/tournament context — needed to drive the approval side-effects (score write, standings recalc). */
-async function getInternalId(uuid) {
-  const result = await query(
+async function getInternalId(uuid, client = null) {
+  const result = await getQueryRunner(client).query(
     `SELECT r.id, r.match_id, r.claimed_home_score, r.claimed_away_score, r.verification_status, r.submitted_by,
             m.tournament_id, m.uuid AS match_uuid
      FROM results r
      JOIN matches m ON m.id = r.match_id
-     WHERE r.uuid = $1`,
+     WHERE r.uuid = $1
+     FOR UPDATE OF r`,
     [uuid]
   );
   return result.rows[0] || null;
@@ -103,10 +104,10 @@ async function hasPendingForMatch(matchId) {
   return result.rowCount > 0;
 }
 
-async function updateVerification(resultId, status, reviewerUserId) {
-  const result = await query(
+async function updateVerification(resultId, status, reviewerUserId, client = null) {
+  const result = await getQueryRunner(client).query(
     `UPDATE results SET verification_status = $2, verified_by = $3, verified_at = NOW()
-     WHERE id = $1
+     WHERE id = $1 AND verification_status = 'pending'
      RETURNING uuid, verification_status`,
     [resultId, status, reviewerUserId]
   );

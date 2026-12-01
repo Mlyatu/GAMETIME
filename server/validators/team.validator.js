@@ -1,4 +1,5 @@
-const { body } = require('express-validator');
+const { body, query } = require('express-validator');
+const { paginationValidators } = require('./common.validator');
 
 const createTeamValidator = [
   body('name').trim().notEmpty().withMessage('Team name is required')
@@ -16,4 +17,9 @@ const addMemberValidator = [
   body('username').trim().notEmpty().withMessage('Username of the player to add is required'),
 ];
 
-module.exports = { createTeamValidator, updateTeamValidator, addMemberValidator };
+const listTeamsValidators = [
+  ...paginationValidators,
+  query('search').optional().trim().isLength({ max: 100 }).withMessage('search is too long'),
+];
+
+module.exports = { createTeamValidator, updateTeamValidator, addMemberValidator, listTeamsValidators };

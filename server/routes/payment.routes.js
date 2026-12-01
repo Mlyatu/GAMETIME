@@ -8,9 +8,10 @@ const router = express.Router();
 const paymentController = require('../controllers/payment.controller');
 const requireAuth = require('../middleware/auth');
 const requireRole = require('../middleware/roleCheck');
-const { paymentProofUpload } = require('../middleware/upload');
+const { paymentProofUpload, verifyUploadSignatures } = require('../middleware/upload');
 const { handleValidationErrors } = require('../validators/auth.validator');
 const { submitPaymentValidator, listPaymentsValidator } = require('../validators/payment.validator');
+const { paginationValidators } = require('../validators/common.validator');
 
 // Player submits a payment with a proof screenshot — multipart/form-data,
 // field name 'proof' for the file plus amount/method/etc as text fields.
@@ -18,12 +19,13 @@ router.post(
   '/',
   requireAuth,
   paymentProofUpload.single('proof'),
+  verifyUploadSignatures,
   submitPaymentValidator,
   handleValidationErrors,
   paymentController.submitPayment
 );
 
-router.get('/me', requireAuth, paymentController.getMyPayments);
+router.get('/me', requireAuth, paginationValidators, handleValidationErrors, paymentController.getMyPayments);
 
 router.get('/', requireAuth, requireRole('admin', 'moderator'), listPaymentsValidator, handleValidationErrors, paymentController.listPayments);
 router.get('/:uuid', requireAuth, paymentController.getPayment);

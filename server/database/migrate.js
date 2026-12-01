@@ -15,6 +15,7 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const { Client } = require('pg');
+const { getDatabaseSslConfig } = require('../config/dbSsl');
 
 const MIGRATIONS_DIR = path.join(__dirname, 'migrations');
 const BASELINE_FILE = path.join(__dirname, 'schema.sql');
@@ -25,7 +26,7 @@ const client = new Client({
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
-  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+  ssl: getDatabaseSslConfig(),
 });
 
 async function ensureMigrationsTable() {

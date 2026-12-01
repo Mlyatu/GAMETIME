@@ -2,7 +2,7 @@
 // PAYMENT MODEL
 // =====================================================================
 
-const { query } = require('../config/database');
+const { query, getQueryRunner } = require('../config/database');
 
 async function createPayment({
   uuid, userId, tournamentId, amount, currency, method, transactionReference, proofScreenshotUrl,
@@ -17,8 +17,8 @@ async function createPayment({
   return result.rows[0];
 }
 
-async function findByUuid(uuid) {
-  const result = await query(
+async function findByUuid(uuid, client = null) {
+  const result = await getQueryRunner(client).query(
     `SELECT p.uuid, p.amount, p.currency, p.method, p.transaction_reference, p.proof_screenshot_url,
             p.status, p.created_at, p.reviewed_at,
             u.uuid AS user_uuid, u.username,
@@ -35,8 +35,9 @@ async function findByUuid(uuid) {
 }
 
 /** Internal id + owning user id + tournament id — needed for ownership checks and auto-approving registration. */
-async function getInternalId(uuid) {
-  const result = await query('SELECT id, user_id, tournament_id, participant_id, status FROM payments WHERE uuid = $1', [uuid]);
+async function getInternalId(uuid, client = null) {
+  const result = await getQueryRunner(client).query('SELECT id, user_id, tournament_id, participant_id, status FROM payments WHERE uuid = $1 FOR UPDATE', [uuid]);
+
   return result.rows[0] || null;
 }
 
@@ -85,8 +86,8 @@ async function listAll({ page = 1, limit = 20, status = null, method = null }) {
 }
 
 /** Update status (approved/rejected/refunded) and stamp who reviewed it. */
-async function updateStatus(paymentId, status, reviewerUserId) {
-  const result = await query(
+async function updateStatus(paymentId, status, reviewerUserId, client = null) {
+  const result = await getQueryRunner(client).query(
     `UPDATE payments SET status = $2, reviewed_by = $3, reviewed_at = NOW()
      WHERE id = $1
      RETURNING uuid, status, reviewed_at`,

@@ -10,7 +10,7 @@ const userModel = require('../models/user.model');
 const standingsService = require('../services/standings.service');
 const ocrService = require('../services/ocr.service');
 const { notifyUser } = require('../services/notification.service');
-const { query } = require('../config/database');
+const { query, withTransaction } = require('../config/database');
 
 /**
  * POST /api/result — a match participant submits a screenshot as
@@ -125,44 +125,66 @@ const approveResult = asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: `This submission was already ${submission.verification_status}` });
   }
 
-  const currentMatch = await matchModel.getInternalId(submission.match_uuid);
-  if (!currentMatch || currentMatch.status === 'completed') {
-    return res.status(409).json({ success: false, message: 'This match already has a confirmed result' });
-  }
-
   const reviewer = await userModel.findByUuid(req.user.uuid);
-  await resultModel.updateVerification(submission.id, 'approved', reviewer.id);
 
-  const match = await matchModel.setResult(submission.match_id, {
-    homeScore: submission.claimed_home_score,
-    awayScore: submission.claimed_away_score,
+  // Approval writes three things that must never disagree: the result
+  // row, the confirmed match score, and the cached standings table.
+  const approved = await withTransaction(async (client) => {
+    const locked = await resultModel.getInternalId(req.params.uuid, client);
+    if (!locked || locked.verification_status !== 'pending') {
+      const err = new Error('This submission was already reviewed. Refresh and try again.');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const currentMatch = await matchModel.getInternalId(locked.match_uuid, client);
+    if (!currentMatch || currentMatch.status === 'completed') {
+      const err = new Error('This match already has a confirmed result');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    await resultModel.updateVerification(locked.id, 'approved', reviewer.id, client);
+    const match = await matchModel.setResult(locked.match_id, {
+      homeScore: locked.claimed_home_score,
+      awayScore: locked.claimed_away_score,
+    }, client);
+    if (!match) {
+      const err = new Error('This match already has a confirmed result');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const homeParticipant = await tournamentModel.getParticipantByInternalId(match.home_participant_id, client);
+    const awayParticipant = await tournamentModel.getParticipantByInternalId(match.away_participant_id, client);
+    const matchUuidResult = await client.query('SELECT uuid FROM matches WHERE id = $1', [locked.match_id]);
+    const matchUuid = matchUuidResult.rows[0]?.uuid;
+
+    const approvedParticipantsResult = await client.query(
+      'SELECT id FROM tournament_participants WHERE tournament_id = $1 AND status = $2',
+      [locked.tournament_id, 'approved']
+    );
+    const participantIds = approvedParticipantsResult.rows.map((r) => r.id);
+    await standingsService.recalculateStandings(locked.tournament_id, participantIds, client);
+
+    return {
+      homeParticipant,
+      awayParticipant,
+      matchUuid,
+      scoreline: `${locked.claimed_home_score} - ${locked.claimed_away_score}`,
+    };
   });
 
-  const [homeParticipant, awayParticipant] = await Promise.all([
-    tournamentModel.getParticipantByInternalId(match.home_participant_id),
-    tournamentModel.getParticipantByInternalId(match.away_participant_id),
-  ]);
-  const matchUuidResult = await query('SELECT uuid FROM matches WHERE id = $1', [submission.match_id]);
-  const matchUuid = matchUuidResult.rows[0]?.uuid;
-
-  const scoreline = `${submission.claimed_home_score} - ${submission.claimed_away_score}`;
-  [homeParticipant, awayParticipant].forEach((participant) => {
+  [approved.homeParticipant, approved.awayParticipant].forEach((participant) => {
     if (participant?.user_id) {
       notifyUser(participant.user_id, {
         type: 'match_completed',
         title: 'Match result approved',
-        body: `Final score: ${scoreline}`,
-        linkUrl: matchUuid ? `/matches/${matchUuid}` : undefined,
+        body: `Final score: ${approved.scoreline}`,
+        linkUrl: approved.matchUuid ? `/matches/${approved.matchUuid}` : undefined,
       }).catch(() => {});
     }
   });
-
-  const approvedParticipantsResult = await query(
-    'SELECT id FROM tournament_participants WHERE tournament_id = $1 AND status = $2',
-    [submission.tournament_id, 'approved']
-  );
-  const participantIds = approvedParticipantsResult.rows.map((r) => r.id);
-  await standingsService.recalculateStandings(submission.tournament_id, participantIds);
 
   res.status(200).json({ success: true, message: 'Result approved and standings updated' });
 });
@@ -178,7 +200,15 @@ const rejectResult = asyncHandler(async (req, res) => {
   }
 
   const reviewer = await userModel.findByUuid(req.user.uuid);
-  await resultModel.updateVerification(submission.id, 'rejected', reviewer.id);
+  await withTransaction(async (client) => {
+    const locked = await resultModel.getInternalId(req.params.uuid, client);
+    if (!locked || locked.verification_status !== 'pending') {
+      const err = new Error('This submission was already reviewed. Refresh and try again.');
+      err.statusCode = 409;
+      throw err;
+    }
+    await resultModel.updateVerification(locked.id, 'rejected', reviewer.id, client);
+  });
 
   notifyUser(submission.submitted_by, {
     type: 'result_rejected',

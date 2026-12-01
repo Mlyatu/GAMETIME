@@ -82,6 +82,7 @@ CREATE TABLE auth_tokens (
     created_at  TIMESTAMPTZ     NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_tokens_user_type ON auth_tokens(user_id, type);
+CREATE INDEX idx_tokens_hash ON auth_tokens(token_hash);
 
 -- ---------------------------------------------------------------------
 -- 3. PLAYER PROFILES
@@ -133,6 +134,7 @@ CREATE TABLE team_members (
     joined_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (team_id, user_id)
 );
+CREATE INDEX idx_team_members_user ON team_members(user_id);
 
 -- ---------------------------------------------------------------------
 -- 5. TOURNAMENTS

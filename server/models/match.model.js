@@ -2,44 +2,43 @@
 // MATCH MODEL
 // =====================================================================
 
-const { query, getClient } = require('../config/database');
+const { query, withTransaction, getQueryRunner } = require('../config/database');
 
-/** Bulk-insert generated fixtures inside a single transaction. */
-async function bulkCreateMatches(tournamentId, matches) {
+async function insertMatches(db, tournamentId, matches) {
   // matches: [{ uuid, round, homeParticipantId, awayParticipantId, scheduledAt }]
-  const client = await getClient();
-  try {
-    await client.query('BEGIN');
-    const inserted = [];
-    for (const m of matches) {
-      const result = await client.query(
-        `INSERT INTO matches (uuid, tournament_id, round, home_participant_id, away_participant_id, scheduled_at, status)
-         VALUES ($1, $2, $3, $4::bigint, $5::bigint, $6,
-           CASE WHEN $4::bigint IS NULL OR $5::bigint IS NULL THEN 'completed'::match_status ELSE 'scheduled'::match_status END)
-         RETURNING id, uuid, round, home_participant_id, away_participant_id, status`,
-        [m.uuid, tournamentId, m.round, m.homeParticipantId, m.awayParticipantId, m.scheduledAt || null]
-      );
-      const match = result.rows[0];
+  const inserted = [];
+  for (const m of matches) {
+    const result = await db.query(
+      `INSERT INTO matches (uuid, tournament_id, round, home_participant_id, away_participant_id, scheduled_at, status)
+       VALUES ($1, $2, $3, $4::bigint, $5::bigint, $6,
+         CASE WHEN $4::bigint IS NULL OR $5::bigint IS NULL THEN 'completed'::match_status ELSE 'scheduled'::match_status END)
+       RETURNING id, uuid, round, home_participant_id, away_participant_id, status`,
+      [m.uuid, tournamentId, m.round, m.homeParticipantId, m.awayParticipantId, m.scheduledAt || null]
+    );
+    const match = result.rows[0];
 
-      // A bye (one side is null) is auto-completed with the present
-      // side as the winner — no actual match needs to be played.
-      if (m.homeParticipantId === null || m.awayParticipantId === null) {
-        const winnerId = m.homeParticipantId ?? m.awayParticipantId;
-        await client.query('UPDATE matches SET winner_participant_id = $2 WHERE id = $1', [match.id, winnerId]);
-      }
-
-      // Only uuid/round/status are safe to return to the API caller —
-      // id and the participant FKs are internal (see database/README.md).
-      inserted.push({ uuid: match.uuid, round: match.round, status: match.status });
+    // A bye (one side is null) is auto-completed with the present
+    // side as the winner — no actual match needs to be played.
+    if (m.homeParticipantId === null || m.awayParticipantId === null) {
+      const winnerId = m.homeParticipantId ?? m.awayParticipantId;
+      await db.query('UPDATE matches SET winner_participant_id = $2 WHERE id = $1', [match.id, winnerId]);
     }
-    await client.query('COMMIT');
-    return inserted;
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
+
+    // Only uuid/round/status are safe to return to the API caller —
+    // id and the participant FKs are internal (see database/README.md).
+    inserted.push({ uuid: match.uuid, round: match.round, status: match.status });
   }
+  return inserted;
+}
+
+/**
+ * Bulk-insert generated fixtures. Accepts a caller-managed transaction
+ * client so fixture generation and standings initialisation commit as
+ * one unit; otherwise starts its own transaction.
+ */
+async function bulkCreateMatches(tournamentId, matches, client = null) {
+  if (client) return insertMatches(client, tournamentId, matches);
+  return withTransaction((tx) => insertMatches(tx, tournamentId, matches));
 }
 
 async function findByUuid(uuid) {
@@ -67,8 +66,8 @@ async function findByUuid(uuid) {
 }
 
 /** Internal id + tournament_id — used by controllers that need to trigger standings recalculation. */
-async function getInternalId(uuid) {
-  const result = await query('SELECT id, tournament_id, status, home_participant_id, away_participant_id FROM matches WHERE uuid = $1', [uuid]);
+async function getInternalId(uuid, client = null) {
+  const result = await getQueryRunner(client).query('SELECT id, tournament_id, status, home_participant_id, away_participant_id FROM matches WHERE uuid = $1', [uuid]);
   return result.rows[0] || null;
 }
 
@@ -103,26 +102,26 @@ async function listByTournament(tournamentId, { round = null } = {}) {
 }
 
 /** Check whether any fixtures already exist for a tournament (prevents double-generation). */
-async function tournamentHasMatches(tournamentId) {
-  const result = await query('SELECT 1 FROM matches WHERE tournament_id = $1 LIMIT 1', [tournamentId]);
+async function tournamentHasMatches(tournamentId, client = null) {
+  const result = await getQueryRunner(client).query('SELECT 1 FROM matches WHERE tournament_id = $1 LIMIT 1', [tournamentId]);
   return result.rowCount > 0;
 }
 
 /** Set the confirmed score for a match and mark it completed, determining the winner (or draw). */
-async function setResult(matchId, { homeScore, awayScore }) {
+async function setResult(matchId, { homeScore, awayScore }, client = null) {
   const winnerExpr = `
     CASE
       WHEN $2::int > $3::int THEN home_participant_id
       WHEN $3::int > $2::int THEN away_participant_id
       ELSE NULL
     END`;
-  const result = await query(
+  const result = await getQueryRunner(client).query(
     `UPDATE matches SET
        home_score = $2,
        away_score = $3,
        status = 'completed',
        winner_participant_id = ${winnerExpr}
-     WHERE id = $1
+     WHERE id = $1 AND status <> 'completed'
      RETURNING id, tournament_id, home_participant_id, away_participant_id, home_score, away_score, winner_participant_id, status`,
     [matchId, homeScore, awayScore]
   );
@@ -140,8 +139,8 @@ async function scheduleMatch(matchId, scheduledAt) {
 }
 
 /** All completed matches for a tournament — the raw data standings are computed from. */
-async function listCompletedByTournament(tournamentId) {
-  const result = await query(
+async function listCompletedByTournament(tournamentId, client = null) {
+  const result = await getQueryRunner(client).query(
     `SELECT home_participant_id, away_participant_id, home_score, away_score, winner_participant_id
      FROM matches
      WHERE tournament_id = $1 AND status = 'completed'
