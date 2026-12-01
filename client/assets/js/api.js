@@ -148,6 +148,33 @@
     return refreshPromise;
   }
 
+  async function requestBlob(endpoint) {
+    const base = config.API_BASE_URL;
+    const url = endpoint.startsWith('http') ? endpoint : `${base}${endpoint.startsWith('/') ? endpoint : '/' + endpoint}`;
+    let token = getAccessToken();
+
+    const fetchWithToken = () => fetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+
+    let res = await fetchWithToken();
+    if (res.status === 401 && token) {
+      try {
+        token = await doRefresh();
+        res = await fetchWithToken();
+      } catch {
+        clearTokens();
+        throw buildError(401, { message: 'Session expired, please log in again.' });
+      }
+    }
+
+    if (!res.ok) {
+      const data = await parseResponse(res);
+      throw buildError(res.status, data);
+    }
+    return res.blob();
+  }
+
   async function request(method, endpoint, body, options = {}) {
     const base = config.API_BASE_URL;
     const url = endpoint.startsWith('http') ? endpoint : `${base}${endpoint.startsWith('/') ? endpoint : '/' + endpoint}`;
@@ -200,6 +227,7 @@
     patch: (endpoint, body, options) => request('PATCH', endpoint, body, options),
     delete: (endpoint, options) => request('DELETE', endpoint, null, options),
     upload: (endpoint, formData, options) => request('POST', endpoint, formData, options),
+    getBlob: requestBlob,
     setTokens,
     clearTokens,
     getAccessToken,

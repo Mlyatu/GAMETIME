@@ -119,7 +119,7 @@
           render(media);
           renderPagination(state.page, media.length === LIMIT);
         } catch (err) {
-          ui.renderEmpty(grid, err.message || 'Could not load the gallery.', '<button class="btn-arena btn-arena--secondary btn-arena--sm" onclick="location.reload()">Retry</button>');
+          ui.renderEmpty(grid, err.message || 'Could not load the gallery.', '<button type="button" class="btn-arena btn-arena--secondary btn-arena--sm" data-action="reload">Retry</button>');
         }
       }
 

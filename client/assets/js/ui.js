@@ -111,6 +111,17 @@
         ${ctaHtml}
       </div>
     `;
+
+    // CSP no longer allows inline onclick handlers. Components opt into
+    // a reload action with data-action="reload" instead.
+    if (!container.dataset.reloadBound) {
+      container.dataset.reloadBound = 'true';
+      container.addEventListener('click', (event) => {
+        if (event.target.closest('[data-action="reload"]')) {
+          root.location.reload();
+        }
+      });
+    }
   }
 
   function setButtonLoading(button, isLoading, loadingText = '') {

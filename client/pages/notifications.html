@@ -83,7 +83,7 @@
         if (!items.length) { ui.renderEmpty(list, "You're all caught up — no notifications yet."); return; }
         list.innerHTML = items.map(function (n) {
           var cfg = typeConfig[n.type] || { icon: 'fa-circle-info', color: 'var(--text-muted)' };
-          var click = n.link_url ? ' onclick="window.location.href=\'' + ui.escapeHtml(n.link_url) + '\'" style="cursor:pointer;"' : '';
+          var click = n.link_url ? ' data-link-url="' + ui.escapeHtml(n.link_url) + '" style="cursor:pointer;"' : '';
           return '<div class="notification-row ' + (n.is_read ? '' : 'is-unread') + '"' + click + '>' +
             '<div class="notification-icon" style="color:' + cfg.color + ';"><i class="fa-solid ' + cfg.icon + '"></i></div>' +
             '<div class="notification-body"><strong>' + ui.escapeHtml(n.title) + '</strong>' +
@@ -102,6 +102,16 @@
           ui.renderEmpty(list, err.message || 'Could not load notifications.');
         }
       }
+      list.addEventListener('click', function (e) {
+        var row = e.target.closest('[data-link-url]');
+        if (!row) return;
+        try {
+          var target = new URL(row.dataset.linkUrl, window.location.origin);
+          if (target.origin === window.location.origin && target.pathname.startsWith('/')) {
+            window.location.href = target.pathname + target.search + target.hash;
+          }
+        } catch (_) { /* Ignore malformed notification links. */ }
+      });
       document.getElementById('markAllReadBtn').addEventListener('click', async function (e) {
         var btn = e.currentTarget; btn.disabled = true;
         try {

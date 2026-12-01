@@ -164,7 +164,7 @@
           renderTeams(teams);
           renderPagination(state.page, teams.length === LIMIT);
         } catch (err) {
-          ui.renderEmpty(grid, err.message || 'Failed to load teams.', '<button class="btn-arena btn-arena--secondary btn-arena--sm" onclick="location.reload()">Retry</button>');
+          ui.renderEmpty(grid, err.message || 'Failed to load teams.', '<button type="button" class="btn-arena btn-arena--secondary btn-arena--sm" data-action="reload">Retry</button>');
           ui.showToast(err.message || 'Failed to load teams', 'error');
         }
       }

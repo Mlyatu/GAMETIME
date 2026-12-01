@@ -274,7 +274,7 @@
           renderTournaments(tournaments);
           renderPagination(state.page, tournaments.length === LIMIT);
         } catch (err) {
-          ui.renderEmpty(grid, err.message || 'Failed to load tournaments.', '<button class="btn-arena btn-arena--secondary btn-arena--sm" onclick="location.reload()">Retry</button>');
+          ui.renderEmpty(grid, err.message || 'Failed to load tournaments.', '<button type="button" class="btn-arena btn-arena--secondary btn-arena--sm" data-action="reload">Retry</button>');
           ui.showToast(err.message || 'Failed to load tournaments', 'error');
         }
       }
