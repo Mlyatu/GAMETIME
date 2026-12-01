@@ -46,8 +46,8 @@ function validateProductionConfig(env = process.env) {
     errors.push('DB_HOST must point to the hosted database, not localhost');
   }
 
-  if (env.DB_SSL === 'true' && !env.DB_CA && !env.DB_CA_PATH) {
-    errors.push('DB_CA or DB_CA_PATH must be set so the database TLS certificate can be verified');
+  if (env.DB_SSL !== 'true') {
+    errors.push('DB_SSL must be true so database connections use TLS');
   }
 
   if (env.UPLOAD_DIR && !path.isAbsolute(env.UPLOAD_DIR)) {
